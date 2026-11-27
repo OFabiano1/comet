@@ -1,6 +1,7 @@
 mod app;
 mod downloader;
 mod gui;
+mod install;
 mod sites;
 mod theme;
 mod ui;
@@ -97,7 +98,12 @@ fn open_in_explorer(file: Option<&std::path::Path>, dir: &std::path::Path) {
             cmd.arg(dir)
         }
     };
-    let _ = cmd.spawn();
+    // Pela janela não há console: stdio herdado é inválido e o spawn falharia.
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 #[link(name = "kernel32")]
@@ -120,6 +126,10 @@ fn main() -> Result<()> {
         if !wants_app {
             unsafe { FreeConsole() }; // fecha a janela preta; quem fica é a do app
         }
+        // Em paralelo: a janela não espera a cópia nem o atalho.
+        std::thread::spawn(|| {
+            let _ = install::run();
+        });
         return gui::run(rt);
     }
     rt.block_on(tui())
