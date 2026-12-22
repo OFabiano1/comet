@@ -184,6 +184,7 @@ pub async fn ensure_binaries(app: &Arc<Mutex<App>>) -> Result<(PathBuf, PathBuf)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Kind;
 
     #[test]
     fn candidates_priority_exe_vendor_first() {
@@ -248,37 +249,76 @@ mod tests {
         assert!(ff.is_file());
     }
 
-    /// Baixa "Me at the zoo" (19s, título com espaços) do jeito que a fila faz.
-    async fn real_zoo_download(kind: crate::app::Kind) -> Arc<Mutex<App>> {
-        let app = Arc::new(Mutex::new(App::default()));
-        app.lock().await.items.push(crate::app::Item {
-            url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
-            title: "…".into(),
-            site: crate::sites::Site::YouTube,
-            kind,
-            phase: crate::app::Phase::Queued,
-            info: Default::default(),
-            progress: Default::default(),
-            error: None,
-            saved: None,
-        });
-        let (yt, ff) = ensure_binaries(&app).await.unwrap();
-        // Arquivo de uma rodada anterior faz o yt-dlp pular o download (e o progresso).
-        for ext in ["mp4", "gif"] {
-            let old =
-                crate::downloader::downloads_dir().join(format!("Comet - Me at the zoo.{ext}"));
-            let _ = std::fs::remove_file(old);
+    const ZOO: &str = "https://www.youtube.com/watch?v=jNQXAC9IVRw"; // 19s, título com espaços
+
+    /// Baixa do jeito que a fila faz, numa pasta temporária nova pra cada caso.
+    async fn real_download(url: &str, kind: Kind, quality: usize) -> Arc<Mutex<App>> {
+        let out_dir = std::env::temp_dir().join(format!("comet-net-{}", unique_suffix()));
+        let app = Arc::new(Mutex::new(App {
+            input: url.into(),
+            out_dir,
+            ..App::default()
+        }));
+        {
+            let mut a = app.lock().await;
+            a.add_url().unwrap();
+            a.items[0].kind = kind;
+            a.items[0].quality = quality;
         }
+        let (yt, ff) = ensure_binaries(&app).await.unwrap();
         crate::downloader::download(&app, 0, &yt, &ff)
             .await
             .unwrap();
         app
     }
 
+    /// Um campo do ffprobe, da primeira faixa (`v` ou `a`) do arquivo.
+    fn probe(file: &Path, track: &str, field: &str) -> u32 {
+        let out = std::process::Command::new(bin_dir().join("ffprobe.exe"))
+            .args(["-v", "error", "-select_streams", &format!("{track}:0")])
+            .args(["-show_entries", &format!("stream={field}")])
+            .args(["-of", "csv=p=0"])
+            .arg(file)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let first = text.lines().next().unwrap_or_default();
+        first
+            .trim_matches([',', ' '])
+            .parse()
+            .unwrap_or_else(|_| panic!("{file:?}: {text:?}"))
+    }
+
+    /// Baixa em 480p e confere o menor lado do vídeo (os dois exemplos são em pé).
+    async fn assert_480p(url: &str) {
+        let app = real_download(url, Kind::Video, 3).await;
+        let a = app.lock().await;
+        assert_eq!(a.items[0].error, None);
+        let saved = a.items[0].saved.clone().expect("caminho salvo");
+        assert!(
+            saved.to_string_lossy().ends_with("] (480p).mp4"),
+            "{saved:?}"
+        );
+        let width = probe(&saved, "v", "width");
+        assert!((400..=480).contains(&width), "largura {width}");
+    }
+
+    #[tokio::test]
+    #[ignore = "download real de rede; rodar com `cargo test --ignored`"]
+    async fn real_pinterest_480p() {
+        assert_480p("https://www.pinterest.com/pin/664281013778109217/").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "download real de rede; rodar com `cargo test --ignored`"]
+    async fn real_instagram_480p() {
+        assert_480p("https://www.instagram.com/reel/Chunk8-jurw/").await;
+    }
+
     #[tokio::test]
     #[ignore = "download real de rede; rodar com `cargo test --ignored`"]
     async fn real_gif_conversion_with_spaces_in_title() {
-        let app = real_zoo_download(crate::app::Kind::Gif).await;
+        let app = real_download(ZOO, Kind::Gif, 0).await;
         let a = app.lock().await;
         // Antes o caminho com espaço se perdia e todo GIF caía em "gif falhou".
         assert_eq!(a.items[0].error, None);
@@ -293,34 +333,19 @@ mod tests {
     async fn real_tweet_gif_with_emoji_in_title() {
         // Quote-tweet da Loritta: título "Loritta Morenitta 😘 - …". Em cp1252 o emoji
         // sumia do FILE:, o caminho não existia e o gif caía em "gif falhou".
-        let app = Arc::new(Mutex::new(App::default()));
-        app.lock().await.items.push(crate::app::Item {
-            url: "https://x.com/LorittaBot/status/2123915276953784654".into(),
-            title: "…".into(),
-            site: crate::sites::Site::Twitter,
-            kind: crate::app::Kind::Gif,
-            phase: crate::app::Phase::Queued,
-            info: Default::default(),
-            progress: Default::default(),
-            error: None,
-            saved: None,
-        });
-        let (yt, ff) = ensure_binaries(&app).await.unwrap();
-        crate::downloader::download(&app, 0, &yt, &ff)
-            .await
-            .unwrap();
+        let url = "https://x.com/LorittaBot/status/2123915276953784654";
+        let app = real_download(url, Kind::Gif, 1).await;
         let a = app.lock().await;
         assert_eq!(a.items[0].error, None);
         assert!(a.items[0].title.contains('😘'), "{:?}", a.items[0].title);
         let saved = a.items[0].saved.clone().expect("caminho salvo");
-        assert!(saved.is_file(), "{saved:?}");
-        let _ = std::fs::remove_file(saved);
+        assert!(probe(&saved, "v", "width") <= 480);
     }
 
     #[tokio::test]
     #[ignore = "download real de rede; rodar com `cargo test --ignored`"]
     async fn real_youtube_download_end_to_end() {
-        let app = real_zoo_download(crate::app::Kind::Video).await;
+        let app = real_download(ZOO, Kind::Video, 0).await;
         let a = app.lock().await;
         let saved = a.items[0].saved.clone().expect("caminho salvo");
         assert!(saved.is_file(), "{saved:?}");
@@ -346,7 +371,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "download real de rede; rodar com `cargo test --ignored`"]
     async fn real_youtube_mp3_download() {
-        let app = real_zoo_download(crate::app::Kind::Audio).await;
+        let app = real_download(ZOO, Kind::Audio, 2).await;
         let a = app.lock().await;
         let saved = a.items[0].saved.clone().expect("caminho salvo");
         assert_eq!(
@@ -354,7 +379,6 @@ mod tests {
             Some("mp3"),
             "{saved:?}"
         );
-        assert!(saved.is_file(), "{saved:?}");
-        let _ = std::fs::remove_file(saved);
+        assert_eq!(probe(&saved, "a", "bit_rate"), 128_000);
     }
 }

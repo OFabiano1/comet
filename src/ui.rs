@@ -167,9 +167,16 @@ pub fn remaining_text(p: &Progress) -> String {
     }
 }
 
-/// "youtube · mp4 · jawed · 0:19" — canal e duração entram quando o yt-dlp manda.
+/// Aparece na dica do campo, no terminal e na janela.
+pub const SITES: &str = "youtube · twitter/x · tiktok · pinterest · instagram";
+
+/// "youtube · mp4 · 720p · jawed · 0:19" — canal e duração entram quando o yt-dlp manda.
 pub fn meta_text(item: &Item) -> String {
-    let mut parts = vec![item.site.label().to_string(), ext_of(item).to_string()];
+    let mut parts = vec![
+        item.site.label().to_string(),
+        ext_of(item).to_string(),
+        item.quality_label().to_string(),
+    ];
     if !item.info.channel.is_empty() {
         parts.push(item.info.channel.clone());
     }
@@ -401,9 +408,7 @@ fn draw_main(f: &mut Frame, area: Rect, app: &App, hist: bool) {
     // Dica de plataformas ou detecção da URL.
     let hint = match crate::sites::detect(&app.input) {
         Some(site) => Span::styled(format!("✓ link do {}", site.label()), fg(SUCCESS)),
-        None if app.input.trim().is_empty() => {
-            Span::styled("youtube · twitter/x · tiktok", fg(TEXT_MUTED))
-        }
+        None if app.input.trim().is_empty() => Span::styled(SITES, fg(TEXT_MUTED)),
         None => Span::styled("✗ link não reconhecido", fg(DANGER)),
     };
     f.render_widget(Paragraph::new(Line::from(hint)), chunks[5]);
@@ -497,17 +502,30 @@ fn draw_main(f: &mut Frame, area: Rect, app: &App, hist: bool) {
                 bar.spans.insert(0, Span::raw(" "));
                 lines.push(bar);
             } else {
-                let (chip, chip_style) = phase_chip(item);
+                let (mut chip, chip_style) = phase_chip(item);
+                if i == sel && item.phase == Phase::Queued {
+                    let key = if i + 1 == app.items.len() {
+                        "↓"
+                    } else {
+                        "→"
+                    };
+                    chip.push_str(&format!(" · {key} qualidade"));
+                }
                 lines.push(Line::from(Span::styled(format!(" {chip}"), chip_style)));
             }
         }
         f.render_widget(Paragraph::new(lines), body);
+        if let Some(item) = app.quality_menu() {
+            draw_quality_menu(f, area, body, (sel - offset) as u16 * item_h, item);
+        }
     }
 
     // Rodapé compacto.
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            if app.show_history {
+            if app.quality_menu().is_some() {
+                "↑↓ escolhe a qualidade · enter fecha"
+            } else if app.show_history {
                 "↑↓ escolhe · enter baixa de novo · h volta à fila · q sai"
             } else {
                 "enter adiciona · d baixa · g gif · m mp3 · o pasta · h histórico · q sai"
@@ -517,6 +535,37 @@ fn draw_main(f: &mut Frame, area: Rect, app: &App, hist: bool) {
         .alignment(Alignment::Center),
         chunks[10],
     );
+}
+
+/// Lista de qualidades por cima da tela, à direita do item pra não cobrir o nome dele.
+fn draw_quality_menu(f: &mut Frame, area: Rect, body: Rect, row: u16, item: &Item) {
+    let options = item.kind.qualities();
+    let height = (options.len() as u16 + 2).min(area.height);
+    let width = 14.min(body.width);
+    let menu = Rect {
+        x: body.x + body.width - width,
+        y: (body.y + row).min(area.y + area.height - height),
+        width,
+        height,
+    };
+    let lines: Vec<Line> = options
+        .iter()
+        .enumerate()
+        .map(|(i, (label, _))| {
+            let on = i == item.quality;
+            Line::from(vec![
+                Span::styled(if on { "▎" } else { " " }, fg(PRIMARY)),
+                Span::styled(*label, fg(if on { TEXT_PRIMARY } else { TEXT_SECONDARY })),
+            ])
+        })
+        .collect();
+    let block = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .border_style(fg(PRIMARY))
+        .style(Style::new().bg(BACKGROUND));
+    f.render_widget(ratatui::widgets::Clear, menu);
+    f.render_widget(Paragraph::new(lines).block(block), menu);
 }
 
 /// Linhas do histórico; `focused` acende a seleção.
@@ -639,7 +688,7 @@ mod tests {
         assert!(text.contains("discord.gg/8WtmZTySdB"));
         assert!(text.contains("baixador de vídeo · v"));
         assert!(text.contains("cola o link aqui (ctrl+v)"));
-        assert!(text.contains("youtube · twitter/x · tiktok"));
+        assert!(text.contains(SITES));
         assert!(text.contains("FILA"));
         assert!(text.contains("0 itens"));
         assert!(text.contains("fila vazia"));
@@ -653,6 +702,7 @@ mod tests {
             title: "video title goes here".to_string(),
             site: Site::Twitter,
             kind: Kind::Gif,
+            quality: 0,
             phase,
             info: VideoInfo {
                 channel: "jawed".to_string(),
@@ -852,6 +902,7 @@ body{{margin:0;background:{bg}}}\
             title: "Me at the zoo".into(),
             site: Site::YouTube,
             kind: Kind::Video,
+            quality: 0,
             phase: Phase::Downloading,
             info: VideoInfo {
                 channel: "jawed".into(),
@@ -872,6 +923,7 @@ body{{margin:0;background:{bg}}}\
             title: "Layne".into(),
             site: Site::Twitter,
             kind: Kind::Gif,
+            quality: 0,
             phase: Phase::Queued,
             info: VideoInfo {
                 channel: "Layne".into(),
@@ -943,10 +995,40 @@ body{{margin:0;background:{bg}}}\
         let text = render(&app, 80, 24);
         assert!(text.contains("video title goes here"));
         assert!(text.contains("faltam 6.9 MB · ~3s"));
-        assert!(text.contains("twitter · gif · jawed · 0:19"));
+        assert!(text.contains("twitter · gif · original · jawed · 0:19"));
         assert!(text.contains("baixando vídeo █"));
         assert!(text.contains("░ 64% · 2.1 MB/s"));
         assert!(text.contains("✓ link do twitter"));
+    }
+
+    #[test]
+    fn quality_menu_lists_every_option_and_fits_any_terminal() {
+        let app = App {
+            items: vec![item(Phase::Done, None), item(Phase::Queued, None)],
+            selected: 1,
+            quality_open: true,
+            ..App::default()
+        };
+        let text = render(&app, 80, 24);
+        for (label, _) in Kind::Gif.qualities() {
+            assert!(text.contains(label), "faltou {label}");
+        }
+        assert!(text.contains("▎original"));
+        assert!(text.contains("↑↓ escolhe a qualidade"));
+        let closed = App {
+            quality_open: false,
+            ..app
+        };
+        let text = render(&closed, 80, 24);
+        assert!(text.contains("na fila · ↓ qualidade"));
+        assert!(!text.contains("480px"));
+        let open = App {
+            quality_open: true,
+            ..closed
+        };
+        for (w, h) in [(20, 8), (10, 4), (2, 2), (120, 30)] {
+            render(&open, w, h);
+        }
     }
 
     #[test]

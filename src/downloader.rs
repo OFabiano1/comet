@@ -127,11 +127,14 @@ pub fn parse_error(stderr: &str) -> String {
         "age restricted",
         "members-only",
         "authenticate",
+        "logged-in",
     ];
     if login_wall.iter().any(|k| lower.contains(k)) {
         "vídeo privado ou pede login".to_string()
     } else if lower.contains("unsupported url") {
         "link não suportado".to_string()
+    } else if lower.contains("no video formats found") {
+        "esse post não tem vídeo".to_string()
     } else {
         // A linha do ERROR diz o motivo; WARNING antes dela é ruído.
         let reason = stderr
@@ -178,11 +181,31 @@ pub fn title_cleanup_args() -> Vec<String> {
 
 /// Nome do arquivo = título, com "Comet - " na frente.
 /// shortcut: título repetido (tweet/TikTok) faz o yt-dlp pular o download, sem sufixo numérico; upgrade se virar problema.
-pub fn output_template(site: Site) -> &'static str {
-    match site {
-        Site::YouTube => "Comet - %(title).80B.%(ext)s",
-        Site::Twitter | Site::TikTok => "Comet - %(title).60B.%(ext)s",
+pub fn output_template(item: &Item) -> String {
+    let title = match item.site {
+        Site::YouTube => "%(title).80B",
+        Site::Twitter | Site::TikTok => "%(title).60B",
+        // Instagram é sempre "Video by fulano" e pin repete título: sem o id o segundo seria pulado.
+        Site::Pin | Site::Instagram => "%(title).60B [%(id)s]",
+    };
+    // Só o vídeo padrão fica sem a qualidade no nome. Nos outros ela evita que o yt-dlp
+    // reaproveite o mp4 já salvo: pularia o download, e gif/mp3 apagariam ele no fim.
+    if item.kind == Kind::Video && item.quality == 0 {
+        format!("Comet - {title}.%(ext)s")
+    } else {
+        format!("Comet - {title} ({}).%(ext)s", item.quality_label())
     }
+}
+
+/// Formato e qualidade na língua do yt-dlp. A qualidade do gif entra depois, no ffmpeg.
+pub fn format_args(item: &Item) -> Vec<String> {
+    let value = item.quality_value();
+    let args: &[&str] = match item.kind {
+        Kind::Audio => &["-x", "--audio-format", "mp3", "--audio-quality", value],
+        Kind::Video if item.quality > 0 => &["--merge-output-format", "mp4", "-S", value],
+        Kind::Video | Kind::Gif => &["--merge-output-format", "mp4"],
+    };
+    args.iter().map(|a| a.to_string()).collect()
 }
 
 /// Arquivo de histórico ao lado do bin (%LOCALAPPDATA%\comet\historico.txt).
@@ -309,18 +332,12 @@ pub async fn download(
     ytdlp: &Path,
     ffmpeg: &Path,
 ) -> Result<()> {
-    let (url, site, out_dir, audio) = {
+    let (item, out_dir) = {
         let mut a = app.lock().await;
-        let out_dir = a.out_dir.clone();
         let item = &mut a.items[idx];
         item.phase = Phase::Downloading;
         item.progress = Progress::default();
-        (
-            item.url.clone(),
-            item.site,
-            out_dir,
-            item.kind == Kind::Audio,
-        )
+        (item.clone(), a.out_dir.clone())
     };
     tokio::fs::create_dir_all(&out_dir).await?;
 
@@ -334,11 +351,7 @@ pub async fn download(
         "--newline".to_string(),
         "--no-playlist".to_string(),
     ];
-    if audio {
-        args.extend(["-x", "--audio-format", "mp3"].map(String::from));
-    } else {
-        args.extend(["--merge-output-format", "mp4"].map(String::from));
-    }
+    args.extend(format_args(&item));
     args.extend([
         "--progress-template".to_string(),
         PROGRESS_TEMPLATE.to_string(),
@@ -349,13 +362,13 @@ pub async fn download(
         "--print".to_string(),
         "INFO:%(uploader,channel)s|%(duration)s".to_string(),
         "-o".to_string(),
-        output_template(site).to_string(),
+        output_template(&item),
     ]);
     args.extend(title_cleanup_args());
     args.push("--ffmpeg-location".to_string());
     args.push(ffmpeg.display().to_string());
-    // YouTube não precisa de login; ler cookies do Chrome aberto só faria ele falhar
-    let cookies = if site != Site::YouTube {
+    // só Twitter/TikTok pedem login; nos outros ler cookies do Chrome aberto só faria ele falhar
+    let cookies = if matches!(item.site, Site::Twitter | Site::TikTok) {
         browser_cookie_args()
     } else {
         Vec::new()
@@ -369,7 +382,7 @@ pub async fn download(
         if use_cookies {
             run_args.extend(cookies.iter().cloned());
         }
-        run_args.push(url.clone());
+        run_args.push(item.url.clone());
 
         let mut child = tokio::process::Command::new(ytdlp)
             .args(&run_args)
@@ -444,7 +457,8 @@ pub async fn download(
 
     let (kind, ok) = {
         let mut a = app.lock().await;
-        if status.success() {
+        // Carrossel com foto no meio: o yt-dlp reclama da foto, mas o vídeo foi salvo.
+        if status.success() || final_path.is_some() {
             a.completed += 1;
             a.items[idx].saved = final_path.clone();
             (a.items[idx].kind, true)
@@ -472,7 +486,7 @@ pub async fn download(
 /// Duração máxima do GIF em segundos; a paleta usa o mesmo trecho.
 pub const GIF_MAX_SECS: &str = "30";
 
-pub fn palette_args(input: &Path, png: &Path) -> Vec<String> {
+pub fn palette_args(input: &Path, png: &Path, filter: &str) -> Vec<String> {
     vec![
         "-y".to_string(),
         "-t".to_string(),
@@ -480,12 +494,12 @@ pub fn palette_args(input: &Path, png: &Path) -> Vec<String> {
         "-i".to_string(),
         input.to_string_lossy().to_string(),
         "-vf".to_string(),
-        "palettegen".to_string(),
+        format!("{filter},palettegen"),
         png.to_string_lossy().to_string(),
     ]
 }
 
-pub fn gif_args(input: &Path, png: &Path, out: &Path) -> Vec<String> {
+pub fn gif_args(input: &Path, png: &Path, out: &Path, filter: &str) -> Vec<String> {
     vec![
         "-y".to_string(),
         "-t".to_string(),
@@ -495,7 +509,7 @@ pub fn gif_args(input: &Path, png: &Path, out: &Path) -> Vec<String> {
         "-i".to_string(),
         png.to_string_lossy().to_string(),
         "-lavfi".to_string(),
-        "paletteuse".to_string(),
+        format!("[0:v]{filter}[v];[v][1:v]paletteuse"),
         out.to_string_lossy().to_string(),
     ]
 }
@@ -514,12 +528,16 @@ async fn run_ffmpeg(ffmpeg: &Path, args: &[String]) -> Result<()> {
 }
 
 pub async fn to_gif(app: &Arc<Mutex<App>>, idx: usize, ffmpeg: &Path, mp4: &Path) -> Result<()> {
-    app.lock().await.items[idx].phase = Phase::Converting;
+    let filter = {
+        let mut a = app.lock().await;
+        a.items[idx].phase = Phase::Converting;
+        a.items[idx].quality_value()
+    };
     let png = mp4.with_extension("png");
     let gif = mp4.with_extension("gif");
     let conv = async {
-        run_ffmpeg(ffmpeg, &palette_args(mp4, &png)).await?;
-        run_ffmpeg(ffmpeg, &gif_args(mp4, &png, &gif)).await?;
+        run_ffmpeg(ffmpeg, &palette_args(mp4, &png, filter)).await?;
+        run_ffmpeg(ffmpeg, &gif_args(mp4, &png, &gif, filter)).await?;
         // shortcut: gif overwrite fallback omitted; names always dedupe via yt-dlp template
         tokio::fs::remove_file(&png).await?;
         tokio::fs::remove_file(mp4).await?;
@@ -595,6 +613,14 @@ mod tests {
         assert_eq!(
             parse_error("ERROR: Unsupported URL: https://example.com"),
             "link não suportado"
+        );
+        assert_eq!(
+            parse_error("ERROR: [Pinterest] 1: No video formats found!; please report this issue"),
+            "esse post não tem vídeo"
+        );
+        assert_eq!(
+            parse_error("ERROR: [Instagram] C: Instagram sent an empty media response. Check if this post is accessible in your browser without being logged-in."),
+            "vídeo privado ou pede login"
         );
     }
 
@@ -682,19 +708,31 @@ mod tests {
         assert_eq!(parse_saved("FILE:"), None);
     }
 
+    fn queued(site: Site, kind: Kind, quality: usize) -> Item {
+        Item {
+            url: String::new(),
+            title: "Layne\tcom quebra".into(),
+            site,
+            kind,
+            quality,
+            phase: Phase::Queued,
+            info: VideoInfo::default(),
+            progress: Progress::default(),
+            error: None,
+            saved: None,
+        }
+    }
+
     #[test]
     fn output_names_start_with_comet_and_title() {
+        let name = |site| output_template(&queued(site, Kind::Video, 0));
+        assert_eq!(name(Site::YouTube), "Comet - %(title).80B.%(ext)s");
+        assert_eq!(name(Site::Twitter), "Comet - %(title).60B.%(ext)s");
+        assert_eq!(name(Site::TikTok), "Comet - %(title).60B.%(ext)s");
+        assert_eq!(name(Site::Pin), "Comet - %(title).60B [%(id)s].%(ext)s");
         assert_eq!(
-            output_template(Site::YouTube),
-            "Comet - %(title).80B.%(ext)s"
-        );
-        assert_eq!(
-            output_template(Site::Twitter),
-            "Comet - %(title).60B.%(ext)s"
-        );
-        assert_eq!(
-            output_template(Site::TikTok),
-            "Comet - %(title).60B.%(ext)s"
+            name(Site::Instagram),
+            "Comet - %(title).60B [%(id)s].%(ext)s"
         );
         let args = title_cleanup_args();
         assert_eq!(args.len(), 12);
@@ -705,18 +743,32 @@ mod tests {
     }
 
     #[test]
+    fn each_quality_gets_its_own_file_name() {
+        // Nome igual = yt-dlp pula o download; em gif/mp3 ainda apagaria o mp4 já salvo.
+        let mut names = std::collections::HashSet::new();
+        for kind in [Kind::Video, Kind::Gif, Kind::Audio] {
+            for q in 0..kind.qualities().len() {
+                let name = output_template(&queued(Site::YouTube, kind, q));
+                assert!(names.insert(name.clone()), "repetido: {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn quality_reaches_ytdlp() {
+        let args = |kind, q| format_args(&queued(Site::YouTube, kind, q)).join(" ");
+        assert_eq!(args(Kind::Video, 0), "--merge-output-format mp4");
+        assert_eq!(args(Kind::Video, 2), "--merge-output-format mp4 -S res:720");
+        assert_eq!(args(Kind::Gif, 1), "--merge-output-format mp4");
+        assert_eq!(
+            args(Kind::Audio, 1),
+            "-x --audio-format mp3 --audio-quality 192K"
+        );
+    }
+
+    #[test]
     fn history_label_has_kind_site_and_title() {
-        let item = Item {
-            url: String::new(),
-            title: "Layne\tcom quebra".into(),
-            site: Site::Twitter,
-            kind: Kind::Gif,
-            phase: Phase::Done,
-            info: VideoInfo::default(),
-            progress: Progress::default(),
-            error: None,
-            saved: None,
-        };
+        let item = queued(Site::Twitter, Kind::Gif, 0);
         assert_eq!(history_label(&item), "gif · twitter · Layne com quebra");
     }
 
@@ -734,7 +786,7 @@ mod tests {
         let mp4 = Path::new("C:\\t\\v.mp4");
         let gif = Path::new("C:\\t\\v.gif");
         assert_eq!(
-            palette_args(mp4, png),
+            palette_args(mp4, png, "fps=15"),
             vec![
                 "-y".to_string(),
                 "-t".to_string(),
@@ -742,12 +794,12 @@ mod tests {
                 "-i".to_string(),
                 mp4.to_string_lossy().to_string(),
                 "-vf".to_string(),
-                "palettegen".to_string(),
+                "fps=15,palettegen".to_string(),
                 png.to_string_lossy().to_string(),
             ]
         );
         assert_eq!(
-            gif_args(mp4, png, gif),
+            gif_args(mp4, png, gif, "fps=15"),
             vec![
                 "-y".to_string(),
                 "-t".to_string(),
@@ -757,14 +809,14 @@ mod tests {
                 "-i".to_string(),
                 png.to_string_lossy().to_string(),
                 "-lavfi".to_string(),
-                "paletteuse".to_string(),
+                "[0:v]fps=15[v];[v][1:v]paletteuse".to_string(),
                 gif.to_string_lossy().to_string(),
             ]
         );
     }
 
     #[tokio::test]
-    async fn to_gif_converts_and_keeps_nothing() {
+    async fn to_gif_converts_every_quality_and_keeps_nothing() {
         let ffmpeg = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/ffmpeg.exe"));
         if !ffmpeg.is_file() {
             return; // vendor ausente: teste real coberto no bloco de rede
@@ -773,37 +825,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mp4 = dir.join("src.mp4");
-        let status = std::process::Command::new(ffmpeg)
-            .args([
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=duration=1:size=128x128",
-                mp4.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
-
         let app = Arc::new(Mutex::new(App::default()));
         app.lock().await.items.push(crate::app::Item {
             url: "x".into(),
             title: "src".into(),
             site: crate::sites::Site::Twitter,
             kind: Kind::Gif,
+            quality: 0,
             phase: Phase::Converting,
             info: VideoInfo::default(),
             progress: Progress::default(),
             error: None,
             saved: None,
         });
-        to_gif(&app, 0, ffmpeg, &mp4).await.unwrap();
-        assert!(dir.join("src.gif").is_file());
-        assert!(!mp4.exists());
-        assert!(!dir.join("src.png").exists());
-        let a = app.lock().await;
-        assert_eq!(a.items[0].phase, Phase::Done);
-        assert!(a.items[0].error.is_none());
+        // (origem, opção, largura do gif): reduz o grande e não estica o pequeno.
+        for (size, quality, width) in [
+            ("640x360", 0, 640),
+            ("640x360", 1, 480),
+            ("128x128", 2, 128),
+        ] {
+            let src = format!("testsrc=duration=1:size={size}");
+            let out = std::process::Command::new(ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", &src, mp4.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            app.lock().await.items[0].quality = quality;
+            to_gif(&app, 0, ffmpeg, &mp4).await.unwrap();
+            // Largura fica nos bytes 6 e 7 do cabeçalho do GIF.
+            let gif = std::fs::read(dir.join("src.gif")).unwrap();
+            assert_eq!(u16::from_le_bytes([gif[6], gif[7]]), width);
+            assert!(!mp4.exists());
+            assert!(!dir.join("src.png").exists());
+            let a = app.lock().await;
+            assert_eq!(a.items[0].phase, Phase::Done);
+            assert!(a.items[0].error.is_none());
+        }
     }
 }

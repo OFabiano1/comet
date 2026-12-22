@@ -174,7 +174,15 @@ async fn tui() -> Result<()> {
                     != key.modifiers.contains(KeyModifiers::ALT);
                 // Atalho de uma letra só com o campo vazio e fora de colagem.
                 let hotkey = a.input.is_empty() && !pasting;
+                a.quality_open = a.quality_menu().is_some();
                 match key.code {
+                    // Lista de qualidades aberta: setas escolhem na hora, enter ou esc fecha.
+                    KeyCode::Up | KeyCode::Down if a.quality_open => {
+                        a.cycle_quality(key.code == KeyCode::Down);
+                    }
+                    KeyCode::Enter | KeyCode::Esc | KeyCode::Left if a.quality_open => {
+                        a.quality_open = false;
+                    }
                     KeyCode::Esc => a.should_quit = true,
                     // raw mode: Ctrl+C não manda sinal, chega como tecla.
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -249,6 +257,8 @@ async fn tui() -> Result<()> {
                         }
                     }
                     KeyCode::Down if a.selected + 1 < a.items.len() => a.selected += 1,
+                    // No fim da fila a seta de baixo abre as qualidades; a da direita, em qualquer item.
+                    KeyCode::Down | KeyCode::Right => a.quality_open = true,
                     _ => {}
                 }
             }

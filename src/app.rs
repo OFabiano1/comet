@@ -16,18 +16,54 @@ pub enum Kind {
     Audio,
 }
 
+impl Kind {
+    /// (nome na tela, valor que vai pro yt-dlp ou ffmpeg), da melhor pra mais leve.
+    /// A primeira é o padrão.
+    pub fn qualities(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            // `res` é o menor lado: 720p vale pra vídeo deitado e em pé.
+            Kind::Video => &[
+                ("melhor", ""),
+                ("1080p", "res:1080"),
+                ("720p", "res:720"),
+                ("480p", "res:480"),
+                ("360p", "res:360"),
+            ],
+            Kind::Audio => &[("320k", "320K"), ("192k", "192K"), ("128k", "128K")],
+            // Filtro do ffmpeg; `min` não deixa esticar vídeo menor.
+            Kind::Gif => &[
+                ("original", "null"),
+                ("480px", "fps=15,scale='min(480,iw)':-1:flags=lanczos"),
+                ("320px", "fps=10,scale='min(320,iw)':-1:flags=lanczos"),
+            ],
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Item {
     pub url: String,
     pub title: String,
     pub site: Site,
     pub kind: Kind,
+    /// Posição em `kind.qualities()`; trocou o formato, volta pra 0.
+    pub quality: usize,
     pub phase: Phase,
     pub info: VideoInfo,
     pub progress: Progress,
     pub error: Option<String>,
     /// Onde o arquivo final ficou (mp4, ou gif depois de converter).
     pub saved: Option<std::path::PathBuf>,
+}
+
+impl Item {
+    pub fn quality_label(&self) -> &'static str {
+        self.kind.qualities()[self.quality].0
+    }
+
+    pub fn quality_value(&self) -> &'static str {
+        self.kind.qualities()[self.quality].1
+    }
 }
 
 /// Dados do vídeo que o yt-dlp devolve antes de baixar.
@@ -76,6 +112,8 @@ pub struct App {
     pub should_quit: bool,
     /// Tela do histórico no lugar da fila (tecla H).
     pub show_history: bool,
+    /// Lista de qualidades aberta no item selecionado; ver `quality_menu`.
+    pub quality_open: bool,
     /// Downloads concluídos, mais novo primeiro (ver downloader::record_history).
     pub history: Vec<HistEntry>,
     /// Linha marcada no histórico (↑/↓ e enter baixa de novo).
@@ -98,6 +136,7 @@ impl Default for App {
             busy: false,
             should_quit: false,
             show_history: false,
+            quality_open: false,
             history: Vec::new(),
             history_sel: 0,
             out_dir: crate::downloader::downloads_dir(),
@@ -111,7 +150,12 @@ impl App {
         let Some(site) = sites::detect(&raw) else {
             return Err("link não reconhecido".to_string());
         };
-        if self.items.iter().any(|i| i.url == raw) {
+        // Já baixado pode entrar de novo: é assim que se pega o mesmo vídeo em outra qualidade.
+        if self
+            .items
+            .iter()
+            .any(|i| i.url == raw && i.phase != Phase::Done)
+        {
             return Err("esse link já está na fila".to_string());
         }
         self.items.push(Item {
@@ -119,6 +163,7 @@ impl App {
             title: "…".to_string(),
             site,
             kind: Kind::Video,
+            quality: 0,
             phase: Phase::Queued,
             info: VideoInfo::default(),
             progress: Progress::default(),
@@ -143,6 +188,23 @@ impl App {
         let selected = self.items.get_mut(self.selected);
         if let Some(item) = selected.filter(|i| i.phase == Phase::Queued) {
             item.kind = if item.kind == kind { Kind::Video } else { kind };
+            item.quality = 0;
+        }
+    }
+
+    /// Item com a lista de qualidades aberta. Some se ele começou a baixar ou se chegou texto.
+    pub fn quality_menu(&self) -> Option<&Item> {
+        let open = self.quality_open && !self.show_history && self.input.is_empty();
+        let item = self.items.get(self.selected).filter(|_| open)?;
+        (item.phase == Phase::Queued).then_some(item)
+    }
+
+    /// Próxima qualidade do item selecionado (ou a anterior), dando a volta na lista.
+    pub fn cycle_quality(&mut self, forward: bool) {
+        let selected = self.items.get_mut(self.selected);
+        if let Some(item) = selected.filter(|i| i.phase == Phase::Queued) {
+            let n = item.kind.qualities().len();
+            item.quality = (item.quality + if forward { 1 } else { n - 1 }) % n;
         }
     }
 
@@ -204,6 +266,9 @@ mod tests {
         app.input = yt_url();
         assert_eq!(app.add_url(), Err("esse link já está na fila".to_string()));
         assert_eq!(app.items.len(), 1);
+        app.items[0].phase = Phase::Done;
+        app.add_url().unwrap();
+        assert_eq!(app.items.len(), 2);
     }
 
     #[test]
@@ -226,6 +291,39 @@ mod tests {
         assert_eq!(app.items[0].kind, Kind::Audio);
         app.toggle_audio();
         assert_eq!(app.items[0].kind, Kind::Video);
+    }
+
+    #[test]
+    fn quality_cycles_only_when_queued_and_resets_with_the_format() {
+        let mut app = app_with(&yt_url());
+        app.cycle_quality(true); // fila vazia não quebra
+        app.add_url().unwrap();
+        assert_eq!(app.items[0].quality_label(), "melhor");
+        app.cycle_quality(false);
+        assert_eq!(app.items[0].quality_label(), "360p");
+        app.cycle_quality(true);
+        assert_eq!(app.items[0].quality_label(), "melhor");
+        app.cycle_quality(false);
+        // mp3 tem menos opções: sem voltar pra 0 o índice estouraria.
+        app.toggle_audio();
+        assert_eq!(app.items[0].quality_label(), "320k");
+        app.items[0].phase = Phase::Downloading;
+        app.cycle_quality(true);
+        assert_eq!(app.items[0].quality_label(), "320k");
+    }
+
+    #[test]
+    fn quality_menu_closes_when_it_no_longer_applies() {
+        let mut app = app_with(&yt_url());
+        app.quality_open = true;
+        assert!(app.quality_menu().is_none(), "fila vazia");
+        app.add_url().unwrap();
+        assert!(app.quality_menu().is_some());
+        app.input = "h".into();
+        assert!(app.quality_menu().is_none(), "digitando link");
+        app.input.clear();
+        app.items[0].phase = Phase::Downloading;
+        assert!(app.quality_menu().is_none(), "já baixando");
     }
 
     #[test]

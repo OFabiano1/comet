@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Comet: baixador de vídeo no terminal</title>
-<meta name="description" content="Comet baixa vídeo do YouTube, Twitter/X e TikTok direto do terminal do Windows. Cola o link, aperta Enter, pronto.">
+<meta name="description" content="Comet baixa vídeo do YouTube, Twitter/X, TikTok, Pinterest e Instagram direto do terminal do Windows. Cola o link, aperta Enter, pronto.">
 <meta property="og:title" content="Comet: baixador de vídeo no terminal">
-<meta property="og:description" content="YouTube, Twitter/X e TikTok. Cola o link, aperta Enter, pronto.">
+<meta property="og:description" content="YouTube, Twitter/X, TikTok, Pinterest e Instagram. Cola o link, aperta Enter, pronto.">
 <meta property="og:image" content="https://ofabiano1.github.io/comet/img/2-baixando.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -148,7 +148,7 @@
     <div class="hero">
       <p class="overline">Axolotl BR · ferramenta</p>
       <h1>Comet<span class="dot">.</span></h1>
-      <p class="lead">Baixador de vídeo para Windows, em janela ou no terminal. <strong>Cola o link, aperta Enter, pronto.</strong> YouTube, Twitter/X e TikTok, com fila, GIF de verdade e MP3.</p>
+      <p class="lead">Baixador de vídeo para Windows, em janela ou no terminal. <strong>Cola o link, aperta Enter, pronto.</strong> YouTube, Twitter/X, TikTok, Pinterest e Instagram, com fila, GIF de verdade, MP3 e escolha de qualidade.</p>
       <div class="actions">
         <a class="btn btn-primary" href="https://github.com/OFabiano1/comet/releases/latest/download/comet.exe">Baixar comet.exe</a>
         <a class="btn btn-ghost" href="https://github.com/OFabiano1/comet/releases">Todas as versões</a>
@@ -166,7 +166,7 @@
       <div class="sec-body">
         <ol class="steps">
           <li><h3>Abre o Comet</h3><p>Dois cliques no <code>comet.exe</code> abrem a janela. Quem prefere terminal roda <code>comet</code>.</p></li>
-          <li><h3>Cola o link</h3><p><kbd>Ctrl</kbd>+<kbd>V</kbd> e pronto: na janela ele já começa a baixar. Escolhe vídeo, GIF ou MP3 antes.</p></li>
+          <li><h3>Cola o link</h3><p><kbd>Ctrl</kbd>+<kbd>V</kbd> e pronto: na janela ele já começa a baixar. Escolhe vídeo, GIF ou MP3 e a qualidade antes.</p></li>
           <li><h3>Acha o arquivo</h3><p>A barra mostra quanto falta e a velocidade. No fim, <em>mostrar na pasta</em> abre o arquivo marcado.</p></li>
         </ol>
       </div>
@@ -179,8 +179,11 @@
           <li>YouTube<small>vídeo ou MP3</small></li>
           <li>Twitter/X<small>vídeo ou GIF</small></li>
           <li>TikTok<small>vídeo</small></li>
+          <li>Pinterest<small>pin de vídeo</small></li>
+          <li>Instagram<small>reel e post público</small></li>
         </ul>
         <p>O GIF do Twitter sai como <code>.gif</code> real, com paleta otimizada pelo ffmpeg, não um mp4 renomeado. Canal e playlist do YouTube ficam de fora: é um vídeo por link.</p>
+        <p>Dá pra escolher a qualidade: vídeo em até 1080p, 720p, 480p ou 360p, MP3 em 320k, 192k ou 128k, e GIF original, 480px ou 320px.</p>
       </div>
     </section>
 
@@ -196,7 +199,8 @@
             <tr><td><kbd>M</kbd></td><td>Alterna MP3 no item selecionado</td></tr>
             <tr><td><kbd>O</kbd></td><td>Abre a pasta com o arquivo já marcado</td></tr>
             <tr><td><kbd>H</kbd></td><td>Abre o histórico; <kbd>Enter</kbd> nele baixa de novo</td></tr>
-            <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move a seleção</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move a seleção; <kbd>↓</kbd> no fim da fila abre as qualidades</td></tr>
+            <tr><td><kbd>→</kbd></td><td>Abre as qualidades do item selecionado</td></tr>
             <tr><td><kbd>Q</kbd> <kbd>Esc</kbd></td><td>Sai</td></tr>
           </tbody>
         </table>

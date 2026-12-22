@@ -27,6 +27,8 @@ struct Gui {
     rt: tokio::runtime::Handle,
     /// Formato que o próximo link colado recebe.
     kind: Kind,
+    /// Posição em `kind.qualities()`.
+    quality: usize,
     /// Erro do último link (não reconhecido, repetido).
     error: Option<String>,
 }
@@ -59,6 +61,7 @@ pub fn run(rt: tokio::runtime::Runtime) -> anyhow::Result<()> {
                 app,
                 rt: handle,
                 kind: Kind::Video,
+                quality: 0,
                 error: None,
             }))
         }),
@@ -146,6 +149,7 @@ impl Gui {
                 self.error = None;
                 if let Some(item) = a.items.last_mut() {
                     item.kind = self.kind;
+                    item.quality = self.quality;
                 }
                 self.start(a);
             }
@@ -210,10 +214,23 @@ impl Gui {
                     .min_size(Vec2::new(64.0, 30.0));
                 if ui.add(b).on_hover_text(hint).clicked() {
                     self.kind = kind;
+                    self.quality = 0;
                 }
             }
-            ui.label(RichText::new("youtube · twitter/x · tiktok").size(12.0).color(MUTED));
+            let options = self.kind.qualities();
+            egui::ComboBox::from_id_salt("qualidade")
+                .selected_text(RichText::new(options[self.quality].0).size(13.0))
+                .width(112.0)
+                .height(240.0)
+                .show_ui(ui, |ui| {
+                    for (i, (label, _)) in options.iter().enumerate() {
+                        ui.selectable_value(&mut self.quality, i, RichText::new(*label).size(13.0));
+                    }
+                })
+                .response
+                .on_hover_text("qualidade");
         });
+        ui.label(RichText::new(ui::SITES).size(12.0).color(MUTED));
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).size(13.0).color(DANGER));
         }
@@ -235,7 +252,7 @@ impl Gui {
         if a.items.is_empty() {
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Cola um link do YouTube, Twitter/X ou TikTok e ele começa a baixar na hora.")
+                RichText::new("Cola um link e ele começa a baixar na hora.")
                     .size(13.0)
                     .color(MUTED),
             );
