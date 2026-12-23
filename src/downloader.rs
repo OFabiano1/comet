@@ -133,7 +133,8 @@ pub fn parse_error(stderr: &str) -> String {
         "vídeo privado ou pede login".to_string()
     } else if lower.contains("unsupported url") {
         "link não suportado".to_string()
-    } else if lower.contains("no video formats found") {
+    } else if lower.contains("no video formats found") || lower.contains("no video could be found")
+    {
         "esse post não tem vídeo".to_string()
     } else {
         // A linha do ERROR diz o motivo; WARNING antes dela é ruído.
@@ -155,6 +156,12 @@ fn truncate_msg(s: &str) -> String {
     } else {
         t.chars().take(47).collect::<String>() + "…"
     }
+}
+
+/// Link do tweet sem o `/photo/1` ou `/video/1` do final.
+fn without_media_index(url: &str) -> Option<&str> {
+    let at = url.rfind("/photo/").max(url.rfind("/video/"))?;
+    Some(&url[..at])
 }
 
 /// `FILE:<caminho final>` — prefixo explícito; caminho com espaço é o caso comum.
@@ -374,6 +381,7 @@ pub async fn download(
         Vec::new()
     };
     let mut use_cookies = !cookies.is_empty();
+    let mut url = item.url.as_str();
 
     // Se o navegador não deixa ler os cookies (DPAPI/banco travado), tenta de novo sem eles:
     // TikTok e boa parte do Twitter/X funcionam sem login.
@@ -382,7 +390,7 @@ pub async fn download(
         if use_cookies {
             run_args.extend(cookies.iter().cloned());
         }
-        run_args.push(item.url.clone());
+        run_args.push(url.to_string());
 
         let mut child = tokio::process::Command::new(ytdlp)
             .args(&run_args)
@@ -451,6 +459,14 @@ pub async fn download(
         if !status.success() && use_cookies && err_tail.iter().any(|l| l.contains("DPAPI")) {
             use_cookies = false;
             continue;
+        }
+        // Com a mídia no link o yt-dlp só aceita vídeo e recusa gif; pelo tweet inteiro ele baixa.
+        // Só depois do erro: em tweet com vários vídeos o número escolhe qual.
+        if item.site == Site::Twitter && err_tail.iter().any(|l| l.contains("is not a video")) {
+            if let Some(tweet) = without_media_index(url) {
+                url = tweet;
+                continue;
+            }
         }
         break (final_path, err_tail, status);
     };
@@ -621,6 +637,19 @@ mod tests {
         assert_eq!(
             parse_error("ERROR: [Instagram] C: Instagram sent an empty media response. Check if this post is accessible in your browser without being logged-in."),
             "vídeo privado ou pede login"
+        );
+    }
+
+    #[test]
+    fn media_index_leaves_the_tweet_link() {
+        let tweet = "https://x.com/photo/status/1";
+        for end in ["/photo/1", "/video/2", "/photo/1?s=20"] {
+            assert_eq!(without_media_index(&format!("{tweet}{end}")), Some(tweet));
+        }
+        assert_eq!(without_media_index("https://x.com/u/status/1"), None);
+        assert_eq!(
+            parse_error("ERROR: [twitter] 1: No video could be found in this tweet"),
+            "esse post não tem vídeo"
         );
     }
 

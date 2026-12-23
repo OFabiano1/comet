@@ -344,6 +344,18 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "download real de rede; rodar com `cargo test --ignored`"]
+    async fn real_tweet_from_media_link() {
+        // Link copiado com a mídia aberta: o yt-dlp recusa gif e foto com "Media #1 is not a video".
+        let url = "https://x.com/oshtru/status/1577855540407197696/photo/1";
+        let app = real_download(url, Kind::Video, 4).await;
+        let a = app.lock().await;
+        assert_eq!(a.items[0].error, None);
+        let saved = a.items[0].saved.clone().expect("caminho salvo");
+        assert!(saved.is_file(), "{saved:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "download real de rede; rodar com `cargo test --ignored`"]
     async fn real_youtube_download_end_to_end() {
         let app = real_download(ZOO, Kind::Video, 0).await;
         let a = app.lock().await;
